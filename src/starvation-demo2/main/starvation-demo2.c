@@ -1,138 +1,104 @@
+
 /**
- * @file  starvation-demo.c
- * @brief FreeRTOS starvation example for ESP32.
+ * @file    race-condition-demo.c
+ * @brief   Race condition demonstration using ESP-IDF v6.0.
  *
- * @note
- *   - Demonstrates task starvation.
- *   - Demonstrates priority-based scheduling.
- *   - Demonstrates CPU monopolization.
- *   - Demonstrates the importance of yielding.
- *   - Compatible with ESP-IDF 6.0.
+ * @details
+ * This example demonstrates a classic race condition where two
+ * FreeRTOS tasks concurrently increment the same shared variable
+ * without synchronization.
+ *
+ * The expected final counter value is not reached because the
+ * increment operation is not atomic.
  */
 
 #include <stdio.h>
+#include <stdint.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "driver/gpio.h"
 
-/* GPIO definitions */
-#define LED_HOG       (26U)
-#define LED_VICTIM    (27U)
+#define TASK_ITERATIONS    (100000U)
+#define TASK_DELAY_MS      (1U)
+
+/* Shared resource */
+static volatile uint32_t g_sharedCounter = 0U;
 
 /**
- * @brief High-priority CPU hogging task.
+ * @brief Task that increments the shared counter.
  *
- * This task intentionally:
- *   - never blocks,
- *   - never delays,
- *   - never yields.
- *
- * As a consequence, lower-priority tasks
- * experience starvation.
- *
- * @param[in] pvParameters
- * Pointer to task parameters.
+ * @param pvParameters Pointer to task name string.
  */
-static void TaskHog(void *pvParameters)
+static void CounterTask(void *pvParameters)
 {
-    volatile uint32_t counter = 0U;
+    const char *taskName = (const char *)pvParameters;
 
-    TickType_t xLastWakeTime;
+    uint32_t i;
 
-    (void)pvParameters;
-
-    gpio_set_level(LED_HOG, 1);
-
-    xLastWakeTime = xTaskGetTickCount();
-
-    while (1)
+    for (i = 0U; i < TASK_ITERATIONS; i++)
     {
-        counter++;
+        /*
+         * Non-atomic operation:
+         *
+         * 1. Read
+         * 2. Modify
+         * 3. Write
+         *
+         * Context switching between these steps produces
+         * the race condition.
+         */
+        g_sharedCounter++;
 
-        if ((counter % 1000000U) == 0U)
+        if ((i % 1000U) == 0U)
         {
-            printf(
-                "[TaskHog] Running... counter=%lu\n",
-                (unsigned long)counter
-            );
+            vTaskDelay(pdMS_TO_TICKS(TASK_DELAY_MS));
         }
-        
-        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(10));
     }
-}
 
+    printf("%s finished\n", taskName);
 
-/**
- * @brief Low-priority victim task.
- *
- * This task attempts to execute periodically,
- * but starvation prevents normal execution.
- *
- * @param[in] pvParameters
- * Pointer to task parameters.
- */
-static void TaskVictim(void *pvParameters)
-{
-    (void)pvParameters;
-
-    while (1)
-    {
-        gpio_set_level(LED_VICTIM, 1);
-
-        printf(
-            "[TaskVictim] I finally got CPU time!\n"
-        );
-
-        vTaskDelay(pdMS_TO_TICKS(100));
-
-        gpio_set_level(LED_VICTIM, 0);
-
-        vTaskDelay(pdMS_TO_TICKS(900));
-    }
+    vTaskDelete(NULL);
 }
 
 /**
- * @brief Application entry point.
+ * @brief Main application entry point.
  */
 void app_main(void)
 {
     printf("\n");
-    printf("====================================\n");
-    printf("ESP32 FreeRTOS Starvation Demo\n");
-    printf("====================================\n");
+    printf("=====================================\n");
+    printf("     ESP32 Race Condition Demo\n");
+    printf("=====================================\n");
 
-    /* Configure GPIOs */
-    gpio_reset_pin(LED_HOG);
-    gpio_set_direction(LED_HOG, GPIO_MODE_OUTPUT);
-
-    gpio_reset_pin(LED_VICTIM);
-    gpio_set_direction(LED_VICTIM, GPIO_MODE_OUTPUT);
-
-    /* Initialize GPIO states */
-    gpio_set_level(LED_HOG, 0);
-    gpio_set_level(LED_VICTIM, 0);
-    
-    /**
-     * Create high-priority hogging task.
+    /*
+     * Expected result:
+     *
+     * 100000 + 100000 = 200000
      */
-    (void)xTaskCreate(
-        TaskHog,
-        "TaskHog",
-        4096,
-        NULL,
-        2,
-        NULL
-    );
+    printf("Expected final value: %u\n",
+           (TASK_ITERATIONS * 2U));
 
-    /**
-     * Create low-priority victim task.
+    xTaskCreate(
+        CounterTask,
+        "Task_A",
+        2048U,
+        (void *)"Task_A",
+        5U,
+        NULL);
+
+    xTaskCreate(
+        CounterTask,
+        "Task_B",
+        2048U,
+        (void *)"Task_B",
+        5U,
+        NULL);
+
+    /*
+     * Allow tasks to finish.
      */
-    (void)xTaskCreate(
-        TaskVictim,
-        "TaskVictim",
-        4096,
-        NULL,
-        1,
-        NULL
-    );
+    vTaskDelay(pdMS_TO_TICKS(5000U));
+
+    printf("Actual final value: %lu\n",
+           (unsigned long)g_sharedCounter);
 }
